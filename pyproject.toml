@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frothlite"
+version = "1.0.0"
+description = "Structure-aware lightweight boundary segmentation for industrial flotation froth"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    {name = "He Zhao"},
+    {name = "Yu Xia"},
+    {name = "Shiwen Xie"},
+    {name = "Yongfang Xie"},
+]
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = ["frothlite"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
