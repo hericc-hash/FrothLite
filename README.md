@@ -1,10 +1,10 @@
-# FrothLite v2 (`HHLB-HW-C16`)
+# FrothLite (`HHLB-HW-C16`)
 
 **A Hardware-Software Co-Designed Lightweight Boundary Segmentation Network for Industrial Flotation Froth Under Uneven Illumination**
 
 Shiwen Xie, Yongfang Xie, He Zhao, and Yu Xia · School of Automation, Central South University
 
-FrothLite v2 (`HHLB-HW-C16`) segments closed bubble boundaries in industrial flotation froth images and computes online 4-connected flotation soft-sensing indicators ($N$, $d_{32}$, $D_{50}$, BSD $W_1$) in real time on embedded hardware. Guided by official Rockchip RK3568 per-layer profiling (`RKNN_QUERY_PERF_DETAIL`), replacing four bilinear `Resize` operators (which consumed 56.6% of NPU time) with hardware-native `Nearest` upsampling halves NPU latency and frees budget to widen shallow full-rank layers to $C_0 = 16$. Paired with a training-only **2-px boundary-band unidirectional photometric consistency** loss under dual-view GIPT training (0 inference overhead), the deployed pure-convolutional model has **758,529 parameters (1.09 MB INT8)** and runs on a Rockchip RK3568 NPU at **54.13 ms (18.47 FPS) pure NPU** and **85.75 ms (11.66 FPS) end-to-end** including ARM preprocessing and 4-CC soft sensing.
+FrothLite (`HHLB-HW-C16`) segments closed bubble boundaries in industrial flotation froth images and computes online 4-connected flotation soft-sensing indicators ($N$, $d_{32}$, $D_{50}$, BSD $W_1$) in real time on embedded hardware. Guided by official Rockchip RK3568 per-layer profiling (`RKNN_QUERY_PERF_DETAIL`), replacing four bilinear `Resize` operators (which consumed 56.6% of NPU time) with hardware-native `Nearest` upsampling halves NPU latency and frees budget to widen shallow full-rank layers to $C_0 = 16$. Paired with a training-only **2-px boundary-band unidirectional photometric consistency** loss under dual-view GIPT training (0 inference overhead), the deployed pure-convolutional model has **758,529 parameters (1.09 MB INT8)** and runs on a Rockchip RK3568 NPU at **54.13 ms (18.47 FPS) pure NPU** and **85.75 ms (11.66 FPS) end-to-end** including ARM preprocessing and 4-CC soft sensing.
 
 [Quick start](#quick-start) · [Example predictions](#example-predictions) · [Weights & RKNN](#weights--rknn) · [Key results](#key-results) · [Evaluation](#evaluation) · [Training](#training) · [RK3568 deployment](#rk3568-deployment)
 
@@ -76,8 +76,8 @@ All models below are trained from scratch under the exact same dual-view GIPT pr
 
 | Model (Fair GIPT) | Params | Clean Dice384 | 0.4× Dark Dice384 | Dark WBR@1 | Dark RE_N ↓ (Drift Δ) | Static Foam (Zero-Shot) | RK3568 Pure NPU |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FrothLite v2 (`HHLB-HW-C16`)** | **0.759M** | **61.01%** | **60.83%** | **76.61%** | **28.10% (+0.11 pp)** | **33.09% (#1)** | **54.13 ms (18.5 FPS)** |
-| FrothLite v2-B3 (`C9 Bilinear`) | 0.242M | 60.48% | 60.19% | 72.80% | 38.36% (+4.78 pp) | 32.58% (#2) | 106.35 ms (9.4 FPS) |
+| **FrothLite (`HHLB-HW-C16`)** | **0.759M** | **61.01%** | **60.83%** | **76.61%** | **28.10% (+0.11 pp)** | **33.09% (#1)** | **54.13 ms (18.5 FPS)** |
+| FrothLite-C9 (`Bilinear`) | 0.242M | 60.48% | 60.19% | 72.80% | 38.36% (+4.78 pp) | 32.58% (#2) | 106.35 ms (9.4 FPS) |
 | IsoWidth U-Net | 0.623M | 60.56% | 56.90% | 57.92% | 53.63% (+22.79 pp) | 30.35% (#6) | 106.0 ms (9.4 FPS) |
 | MK-UNet (GIPT) | 0.294M | 61.33% | 57.06% | 51.79% | 71.79% (+22.30 pp) | 30.96% (#4) | 1,148.7 ms (0.87 FPS) |
 | U-Net (GIPT) | 7.853M | 61.62% | 60.00% | 65.51% | 45.19% (+17.71 pp) | 31.56% (#3) | 252.2 ms (3.96 FPS) |
@@ -110,7 +110,7 @@ python -m frothlite.evaluate --manifest data/zinc_split.csv --root /path/to/zinc
 python -m frothlite.train --manifest data/zinc_split.csv --root /path/to/zinc --seed 42 --device cuda
 ```
 
-Default hyperparameters match the frozen FrothLite v2 protocol: `HHLB_HW(base=16, up_mode='nearest')`, 120 epochs × 6 sweeps/epoch, dual-view GIPT (`prob=1.0`), 2-px boundary-band unidirectional stop-gradient consistency (`w_prob=1.9581923190`, 20-epoch linear warmup), AdamW (`lr=2e-3 → 2e-5`, `wd=3e-4`), and ModelEMA.
+Default hyperparameters match the frozen FrothLite protocol: `HHLB_HW(base=16, up_mode='nearest')`, 120 epochs × 6 sweeps/epoch, dual-view GIPT (`prob=1.0`), 2-px boundary-band unidirectional stop-gradient consistency (`w_prob=1.9581923190`, 20-epoch linear warmup), AdamW (`lr=2e-3 → 2e-5`, `wd=3e-4`), and ModelEMA.
 
 ---
 

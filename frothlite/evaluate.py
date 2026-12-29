@@ -1,4 +1,4 @@
-"""Evaluation CLI for FrothLite v2 across clean / 7-regime optical views and 4-CC soft sensing."""
+"""Evaluation CLI for FrothLite across clean / 7-regime optical views and 4-CC soft sensing."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def load_mask(mask_path: Path, size: int = IMAGE_SIZE) -> np.ndarray:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate FrothLite v2 on dev split.")
+    parser = argparse.ArgumentParser(description="Evaluate FrothLite on dev split.")
     parser.add_argument("--manifest", type=Path, default=Path("examples/dev/manifest.csv"))
     parser.add_argument("--root", type=Path, default=Path("examples/dev"))
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)

@@ -1,4 +1,4 @@
-"""Inference CLI and Python API for FrothLite v2 (HHLB-HW-C16) with 4-CC soft-sensing readout."""
+"""Inference CLI and Python API for FrothLite (HHLB-HW-C16) with 4-CC soft-sensing readout."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ IMAGE_SIZE = 384
 
 
 def load_model(weights_path: str | Path = DEFAULT_WEIGHTS, device: str = "cpu") -> HHLB_HW:
-    """Load a FrothLite v2 (HHLB-HW-C16) checkpoint in eval mode."""
+    """Load a FrothLite (HHLB-HW-C16) checkpoint in eval mode."""
     state = torch.load(Path(weights_path), map_location="cpu", weights_only=False)
     sd = state["model"] if isinstance(state, dict) and "model" in state else state
     base = int(state.get("base", 16)) if isinstance(state, dict) else 16
@@ -59,7 +59,7 @@ def save_boundary_png(prob: np.ndarray, out_path: Path, threshold: float = 0.5) 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run FrothLite v2 (HHLB-HW-C16) boundary inference.")
+    parser = argparse.ArgumentParser(description="Run FrothLite (HHLB-HW-C16) boundary inference.")
     parser.add_argument("input", type=Path, help="Input image file or directory of images")
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS, help="Checkpoint path")
     parser.add_argument("--output", type=Path, default=Path("outputs/infer"), help="Output directory")

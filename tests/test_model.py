@@ -1,4 +1,4 @@
-"""Unit tests for FrothLite v2 (HHLB-HW-C16) architecture and parameter count."""
+"""Unit tests for FrothLite (HHLB-HW-C16) architecture and parameter count."""
 
 import unittest
 import torch

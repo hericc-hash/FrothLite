@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export FrothLite v2 (HHLB-HW-C16) PyTorch checkpoint to static 384x384 ONNX."""
+"""Export FrothLite (HHLB-HW-C16) PyTorch checkpoint to static 384x384 ONNX."""
 
 from __future__ import annotations
 

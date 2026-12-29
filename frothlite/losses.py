@@ -1,4 +1,4 @@
-"""Training losses for FrothLite v2: Soft Dice + 2-px Boundary-Band Unidirectional Consistency."""
+"""Training losses for FrothLite: Soft Dice + 2-px Boundary-Band Unidirectional Consistency."""
 
 from __future__ import annotations
 

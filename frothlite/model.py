@@ -1,4 +1,4 @@
-"""FrothLite v2 (HHLB-HW-C16): Hardware-software co-designed pure-convolutional backbone.
+"""FrothLite (HHLB-HW-C16): Hardware-software co-designed pure-convolutional backbone.
 
 Guided by on-board Rockchip RK3568 NPU profiling (RKNN_QUERY_PERF_DETAIL),
 replacing four bilinear Resize operators with hardware-native nearest-neighbor
@@ -53,7 +53,7 @@ class HybridBlock(nn.Module):
 class HHLB_HW(nn.Module):
     """Hierarchical Hybrid Lightweight Backbone (Hardware-Aware).
 
-    Default configuration (base=16, up_mode='nearest') is FrothLite v2 (HHLB-HW-C16):
+    Default configuration (base=16, up_mode='nearest') is FrothLite (HHLB-HW-C16):
       - Shallow stages (enc1, enc2, dec2, dec1): Full-rank 3x3 DoubleConv
       - Deep stages (enc3, enc4, center, dec4, dec3): 4-group HybridBlock
       - Upsampling: hardware-native nearest-neighbor interpolation (0 CPU fallback)
@@ -100,5 +100,5 @@ class HHLB_HW(nn.Module):
         return sum(p.numel() for p in self.parameters())
 
 
-# Default alias for FrothLite v2
+# Default alias for FrothLite
 FrothLite = HHLB_HW

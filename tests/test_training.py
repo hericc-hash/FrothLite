@@ -1,4 +1,4 @@
-"""End-to-end 1-step training smoke test for FrothLite v2."""
+"""End-to-end 1-step training smoke test for FrothLite."""
 
 import unittest
 import torch

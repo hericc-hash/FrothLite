@@ -1,4 +1,4 @@
-"""Verification CLI for FrothLite v2: checks SHA-256 hashes, 758,529 params, and CPU inference."""
+"""Verification CLI for FrothLite: checks SHA-256 hashes, 758,529 params, and CPU inference."""
 
 from __future__ import annotations
 

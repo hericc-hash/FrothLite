@@ -1,4 +1,4 @@
-"""Training script for FrothLite v2 (HHLB-HW-C16) with GIPT + 2-px boundary-band consistency."""
+"""Training script for FrothLite (HHLB-HW-C16) with GIPT + 2-px boundary-band consistency."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def train_one_step(
     w_prob: float,
     scaler: torch.amp.GradScaler | None = None,
 ) -> dict[str, float]:
-    """Execute one FrothLite v2 dual-view GIPT + 2-px boundary-band consistency step."""
+    """Execute one FrothLite dual-view GIPT + 2-px boundary-band consistency step."""
     x_pert, _ = online_photometric_jitter(x_clean, v, "zinc56", seed, epoch, sweep, indices, prob=1.0)
     band = boundary_band_mask(y, v, radius_px=2.0)
 
@@ -135,7 +135,7 @@ def train_one_step(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train FrothLite v2 (HHLB-HW-C16).")
+    parser = argparse.ArgumentParser(description="Train FrothLite (HHLB-HW-C16).")
     parser.add_argument("--manifest", type=Path, default=Path("data/zinc_split.csv"))
     parser.add_argument("--root", type=Path, required=True, help="Dataset root containing images/ and masks/")
     parser.add_argument("--seed", type=int, default=42)
