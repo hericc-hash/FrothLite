@@ -1,7 +1,8 @@
-path,seed,kind,epoch,bytes,sha256
-weights/G3-S42/best_ema.pt,42,Best EMA,79,1031559,c9db466a4c612ff1fb3933077f3bb8254f6271e6ba272712f8618d5ab02a0973
-weights/G3-S42/final_ema.pt,42,Final EMA,120,1031749,2da48214c45473a2eef05174dd407400cbc9d4d8f83d1c29a63480a1ae692592
-weights/G3-S43/best_ema.pt,43,Best EMA,62,1031559,a15a7b79de058a704b090d7ec8a570425f1fcc15d11cf76287cdb74dd23e3cbb
-weights/G3-S43/final_ema.pt,43,Final EMA,120,1031749,598766bf4f6db509b9153a4a85425a6f4ed10c5a5d781f1a10c56535bce86008
-weights/G3-S44/best_ema.pt,44,Best EMA,70,1031559,644fefb5b5f32ca7437071ab776cd6c79c66aa704e28c0fb866628ab19f52b3a
-weights/G3-S44/final_ema.pt,44,Final EMA,120,1031749,6698b5fcdf9d10f6879eb8c12a5395bb95aa488aa1909de387a18562be848167
+path,seed,checkpoint,epoch,val_soft_dice,bytes,sha256
+weights/HHLB-HW-C16-S42/best_deploy.pt,42,best,43,,3109859,f8aa8d41798bd9b077cb19f82f9eee4cb79c85a66744e1e64ead63cec7f508c9
+weights/HHLB-HW-C16-S42/final_deploy.pt,42,final,120,,3110043,d6b921f149c1068b5e4a9f32cc82fa217c66c587c68b45fc73eb2ace3c491748
+weights/HHLB-HW-C16-S43/best_deploy.pt,43,best,41,,3109859,bea240406ca6cea7babeb532b9ca9db0203816a815af07c20fe3835347c6928d
+weights/HHLB-HW-C16-S43/final_deploy.pt,43,final,120,,3110043,90c5d9653bf8383efd00743648f8d138cdfb0fa8e5c3a7831061bcc4c4056e23
+weights/HHLB-HW-C16-S44/best_deploy.pt,44,best,54,,3109859,0284472669dd3244aaa9bec985f7181e0e847c1928cf9e00aec75b6449ae9d7f
+weights/HHLB-HW-C16-S44/final_deploy.pt,44,final,120,,3110043,66628dbba39dd7e3a6447b1d5d6b0e2279d25c42c6350b241b7d778a3d94229a
+weights/rk3568/HHLB_HW_C16_S42_best_int8.rknn,42,rk3568_int8,43,,1145230,6337f86d3116ef98396d3a9f8f7a40935026c34f48c1335b90e83119fa97d3cb

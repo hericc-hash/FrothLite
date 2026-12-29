@@ -1,204 +1,215 @@
-"""Train the G3 configuration on paired original frames and boundary labels."""
+"""Training script for FrothLite v2 (HHLB-HW-C16) with GIPT + 2-px boundary-band consistency."""
+
+from __future__ import annotations
 
 import argparse
 import copy
 import csv
-import hashlib
 import math
-from pathlib import Path
 import random
+from pathlib import Path
 
 import numpy as np
 import torch
+from PIL import Image
+from torch.utils.data import DataLoader, Dataset
 
-from .geometry import TrainingViews
-from .infer import read_mask, read_rgb
-from .losses import total_loss
-from .model import FrothLite
+from .losses import (
+    DEFAULT_WARMUP_EPOCHS,
+    DEFAULT_W_PROB_MAX,
+    boundary_band_consistency_loss,
+    boundary_band_mask,
+    consistency_warmup_weight,
+    soft_dice_loss,
+)
+from .model import HHLB_HW
 from .photometric import online_photometric_jitter
-from .ridge import batch_sample
 
 
-def read_split(manifest, root):
-    """Load only training and validation pairs. Reject video and frame leakage."""
-    splits = {"train": [], "val": []}
-    videos, frames, files = {}, set(), set()
-    with manifest.open(encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream):
-            split, group, frame = row["split"], row["video_group"], row["source_frame_id"]
-            if split not in ("train", "val", "dev") or not group or not frame:
-                raise ValueError(f"Invalid split entry for {frame}")
-            if videos.setdefault(group, split) != split or frame in frames:
-                raise ValueError(f"Repeated frame or overlapping videos: {frame}")
-            frames.add(frame)
-            if split == "dev":
-                continue
-            for key in ("image", "mask"):
-                path = (root / row[key]).resolve()
-                if not path.is_relative_to(root.resolve()) or not path.is_file():
-                    raise ValueError(f"Missing file or invalid data root: {path}")
-                if path in files:
-                    raise ValueError(f"Repeated file: {path}")
-                files.add(path)
-                row[key] = path
-            row["asset"] = frame
-            if row.get("rng_bytes") and row.get("rng_crc32"):
-                row["asset"] = (int(row["rng_bytes"]), int(row["rng_crc32"], 16))
-            splits[split].append(row)
-    if not all(splits.values()):
-        raise ValueError("Training requires separate train and val video groups")
-    return splits["train"], splits["val"]
-
-
-def learning_rate(epoch):
-    """Five-epoch warm-up followed by the original 120-epoch cosine schedule."""
-    if epoch < 5:
-        return 0.002 * epoch / 5
-    progress = math.pi * (epoch - 5) / 115
-    return 2e-5 + 0.5 * (0.002 - 2e-5) * (1 + math.cos(progress))
-
-
-def optimizer_for(model):
-    decay, no_decay = [], []
-    for parameter in model.parameters():
-        (decay if parameter.ndim >= 2 else no_decay).append(parameter)
-    return torch.optim.AdamW(
-        [{"params": decay, "weight_decay": 3e-4}, {"params": no_decay, "weight_decay": 0.0}],
-        lr=0.002, betas=(0.9, 0.999), eps=1e-8,
-    )
+def seed_all(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 class ModelEMA:
-    """Track floating parameters and buffers. Copy integer counters directly."""
+    """Exponential moving average of model weights and floating-point BN buffers."""
 
-    def __init__(self, model):
-        self.module = copy.deepcopy(model).float().eval().requires_grad_(False)
+    def __init__(self, model: torch.nn.Module, decay: float = 0.995) -> None:
+        self.ema = copy.deepcopy(model).eval()
+        self.decay = decay
         self.updates = 0
+        for p in self.ema.parameters():
+            p.requires_grad_(False)
 
     @torch.no_grad()
-    def update(self, model):
+    def update(self, model: torch.nn.Module) -> None:
         self.updates += 1
-        decay = min(0.996, (1 + self.updates) / (10 + self.updates))
-        for dest, src in zip(self.module.state_dict().values(), model.state_dict().values(),
-                             strict=True):
-            if dest.is_floating_point():
-                dest.mul_(decay).add_(src.float(), alpha=1 - decay)
+        d = self.decay * (1.0 - math.exp(-self.updates / 200.0))
+        msd = model.state_dict()
+        for k, v in self.ema.state_dict().items():
+            if v.dtype.is_floating_point:
+                v.mul_(d).add_(msd[k].detach().to(v.device), alpha=1.0 - d)
             else:
-                dest.copy_(src)
+                v.copy_(msd[k].to(v.device))
 
 
-@torch.inference_mode()
-def validate(model, rows, device):
-    """Mean per-frame soft Dice for checkpoint selection on the validation split."""
-    model.eval()
-    scores = []
-    for start in range(0, len(rows), 4):
-        batch = rows[start:start + 4]
-        x = torch.stack([read_rgb(r["image"]) for r in batch]).to(device)
-        y = torch.from_numpy(np.stack([read_mask(r["mask"]) for r in batch])).to(device).float()
-        with torch.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
-            logits = model(x)
-        p = logits[:, 0].float().sigmoid()
-        dice = (2 * (p * y).sum((1, 2)) + 0.001) / (
-            p.sum((1, 2)) + y.sum((1, 2)) + 0.001
-        )
-        scores.extend(dice.cpu().tolist())
-    return float(np.mean(scores))
+class FrothSplitDataset(Dataset):
+    """Loads authorized RGB froth images and dark-boundary masks from a split manifest."""
+
+    def __init__(self, rows: list[dict], root: Path, augment: bool = False, size: int = 384) -> None:
+        self.rows = rows
+        self.root = root
+        self.augment = augment
+        self.size = size
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int):
+        row = self.rows[idx]
+        sid = row.get("source_frame_id") or Path(row["image"]).stem
+        img_p = self.root / row["image"] if "image" in row else self.root / "images" / f"{sid}.jpg"
+        msk_p = self.root / row["mask"] if "mask" in row else self.root / "masks" / f"{sid}.jpg"
+
+        img = Image.open(img_p).convert("RGB")
+        msk = Image.open(msk_p).convert("L")
+        if self.augment:
+            if random.random() < 0.5:
+                img = img.transpose(Image.FLIP_LEFT_RIGHT)
+                msk = msk.transpose(Image.FLIP_LEFT_RIGHT)
+            if random.random() < 0.5:
+                img = img.transpose(Image.FLIP_TOP_BOTTOM)
+                msk = msk.transpose(Image.FLIP_TOP_BOTTOM)
+            k = random.randint(0, 3)
+            if k:
+                img = img.rotate(90 * k)
+                msk = msk.rotate(90 * k)
+
+        img = img.resize((self.size, self.size), Image.BILINEAR)
+        msk = msk.resize((self.size, self.size), Image.NEAREST)
+        x = torch.from_numpy(np.asarray(img, dtype=np.uint8).transpose(2, 0, 1).copy()).float().div_(255.0)
+        y = torch.from_numpy((np.asarray(msk, dtype=np.uint8) <= 127).astype(np.float32)).unsqueeze(0)
+        v = torch.ones_like(y)
+        return x, y, v, idx
 
 
-def train_epoch(model, ema, optimizer, scaler, views, device, seed, epoch):
-    model.train()
-    for group in optimizer.param_groups:
-        group["lr"] = learning_rate(epoch)
-    losses = []
-    for sweep in range(6):
-        for indices in views.batches(seed, epoch, sweep):
-            image, target, valid = views.batch(indices, seed, epoch, sweep)
-            samples = batch_sample(
-                target.numpy() > 0.5, valid.numpy() > 0.5,
-                [views.rows[i]["asset"] for i in indices], seed, (epoch - 1) * 6 + sweep + 1,
-            )
-            image, target, valid = (t.to(device) for t in (image, target, valid))
-            image, _ = online_photometric_jitter(
-                image, valid, "zinc", seed, epoch, sweep, indices, prob=0.5,
-            )
-            relations = torch.from_numpy(samples).to(device)
-            optimizer.zero_grad(set_to_none=True)
-            with torch.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
-                logits, sampled, _ = model.forward_train(image, relations[:, :4])
-            loss, seg, rel = total_loss(logits, target, valid, sampled, relations[:, 4])
-            if not torch.isfinite(loss):
-                raise FloatingPointError(f"Non-finite loss at epoch {epoch}, sweep {sweep}")
-            previous = scaler.get_scale()
-            scaler.scale(loss).backward()
-            scaler.step(optimizer)
-            scaler.update()
-            if scaler.get_scale() >= previous:
-                ema.update(model)
-            losses.append([float(t.detach()) for t in (loss, seg, rel)])
-    return np.mean(losses, axis=0)
+def train_one_step(
+    model: HHLB_HW,
+    optimizer: torch.optim.Optimizer,
+    x_clean: torch.Tensor,
+    y: torch.Tensor,
+    v: torch.Tensor,
+    indices: list[int],
+    seed: int,
+    epoch: int,
+    sweep: int,
+    w_prob: float,
+    scaler: torch.amp.GradScaler | None = None,
+) -> dict[str, float]:
+    """Execute one FrothLite v2 dual-view GIPT + 2-px boundary-band consistency step."""
+    x_pert, _ = online_photometric_jitter(x_clean, v, "zinc56", seed, epoch, sweep, indices, prob=1.0)
+    band = boundary_band_mask(y, v, radius_px=2.0)
+
+    x_cat = torch.cat([x_clean, x_pert], dim=0)
+    use_amp = scaler is not None and x_clean.is_cuda
+    optimizer.zero_grad(set_to_none=True)
+    with torch.amp.autocast("cuda", enabled=use_amp):
+        logits_cat = model(x_cat)
+    b = x_clean.shape[0]
+    logits_c, logits_p = logits_cat[:b], logits_cat[b:]
+    l_seg = 0.5 * (soft_dice_loss(logits_c, y, v) + soft_dice_loss(logits_p, y, v))
+    l_prob = boundary_band_consistency_loss(logits_c, logits_p, band)
+    loss = l_seg + w_prob * l_prob
+
+    if use_amp and scaler is not None:
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+    else:
+        loss.backward()
+        optimizer.step()
+    return dict(loss=float(loss.item()), l_seg=float(l_seg.item()), l_prob=float(l_prob.item()))
 
 
-def save_checkpoint(path, ema, epoch, score, config):
-    temporary = path.with_suffix(".tmp")
-    state = {key: t.cpu() for key, t in ema.module.state_dict().items()}
-    torch.save(dict(model=state, epoch=epoch, val_soft_dice=score, config=config), temporary)
-    temporary.replace(path)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="Root for paths in the CSV")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train FrothLite v2 (HHLB-HW-C16).")
     parser.add_argument("--manifest", type=Path, default=Path("data/zinc_split.csv"))
+    parser.add_argument("--root", type=Path, required=True, help="Dataset root containing images/ and masks/")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--epochs", type=int, default=120, help="Stop after 1–120 epochs")
-    parser.add_argument("--device", choices=["cpu", "cuda"],
-                        default="cuda" if torch.cuda.is_available() else "cpu")
-    parser.add_argument("--output", type=Path, help="New directory for this training run")
+    parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=2e-3)
+    parser.add_argument("--w-prob", type=float, default=DEFAULT_W_PROB_MAX)
+    parser.add_argument("--warmup-epochs", type=int, default=DEFAULT_WARMUP_EPOCHS)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
-    if not 1 <= args.epochs <= 120:
-        parser.error("--epochs must lie in [1, 120]")
-    device = torch.device(args.device)
-    if device.type == "cuda" and not torch.cuda.is_available():
-        parser.error("CUDA unavailable. Use a CUDA build of torch or select --device cpu")
-    train, val = read_split(args.manifest, args.root)
-    output = args.output or Path(f"outputs/G3-S{args.seed}")
-    if output.exists() and any(output.iterdir()):
-        parser.error(f"Choose an empty output directory to protect existing runs: {output}")
-    output.mkdir(parents=True, exist_ok=True)
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-    model = FrothLite().to(device)
+
+    seed_all(args.seed)
+    out_dir = args.output or Path(f"outputs/HHLB-HW-C16-S{args.seed}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with args.manifest.open(newline="", encoding="utf-8") as f:
+        all_rows = list(csv.DictReader(f))
+    tr_rows = [r for r in all_rows if r["split"] == "train"]
+    va_rows = [r for r in all_rows if r["split"] == "val"]
+
+    tr_loader = DataLoader(FrothSplitDataset(tr_rows, args.root, augment=True), batch_size=args.batch_size, shuffle=True)
+    va_loader = DataLoader(FrothSplitDataset(va_rows, args.root, augment=False), batch_size=4, shuffle=False)
+
+    model = HHLB_HW(base=16, up_mode="nearest").to(args.device)
     ema = ModelEMA(model)
-    optimizer = optimizer_for(model)
-    scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")
-    views = TrainingViews(train)
-    config = dict(
-        arm="G3", seed=args.seed, epochs=args.epochs, batch_size=8,
-        train_frames=len(train), val_frames=len(val), steps=6 * math.ceil(len(train) / 8),
-        geometry="d4_clean", optimizer="AdamW+Cosine+EMA", photo_prob=0.5,
-        relation_weight=0.2, extra_base_loss=0.0,
-        manifest_sha=hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
+    decay_params = [p for n, p in model.named_parameters() if p.ndim >= 2]
+    no_decay = [p for n, p in model.named_parameters() if p.ndim < 2]
+    opt = torch.optim.AdamW(
+        [{"params": decay_params, "weight_decay": 3e-4}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=args.lr,
     )
-    best = -1.0
-    with (output / "history.csv").open("w", encoding="utf-8", newline="") as log:
-        writer = csv.writer(log)
-        writer.writerow(["epoch", "lr", "loss", "dice_loss", "relation_ce", "val_soft_dice"])
-        for epoch in range(1, args.epochs + 1):
-            losses = train_epoch(model, ema, optimizer, scaler, views, device, args.seed, epoch)
-            score = validate(ema.module, val, device)
-            if not math.isfinite(score):
-                raise FloatingPointError("Non-finite validation Dice")
-            if score > best:
-                best = score
-                save_checkpoint(output / "best_ema.pt", ema, epoch, score, config)
-            writer.writerow([epoch, learning_rate(epoch), *losses, score])
-            log.flush()
-            print(f"Epoch {epoch:3d}  loss {losses[0]:.5f}  val {score:.6f}  best {best:.6f}")
-    save_checkpoint(output / "final_ema.pt", ema, epoch, score, config)
+    scaler = torch.amp.GradScaler("cuda") if str(args.device).startswith("cuda") else None
+
+    best_val = -1.0
+    for ep in range(1, args.epochs + 1):
+        # 5-epoch linear warmup + cosine decay to 2e-5
+        if ep <= 5:
+            lr = args.lr * (ep / 5.0)
+        else:
+            t = (ep - 5) / max(1, args.epochs - 5)
+            lr = 2e-5 + 0.5 * (args.lr - 2e-5) * (1.0 + math.cos(math.pi * t))
+        for g in opt.param_groups:
+            g["lr"] = lr
+        wp = consistency_warmup_weight(ep, args.w_prob, args.warmup_epochs)
+
+        model.train()
+        for sw in range(6):
+            for x, y, v, idxs in tr_loader:
+                x, y, v = x.to(args.device), y.to(args.device), v.to(args.device)
+                train_one_step(model, opt, x, y, v, [int(i) for i in idxs], args.seed, ep, sw, wp, scaler)
+                ema.update(model)
+
+        ema.ema.eval()
+        val_scores = []
+        with torch.no_grad():
+            for x, y, v, _ in va_loader:
+                x, y, v = x.to(args.device), y.to(args.device), v.to(args.device)
+                val_scores.append(1.0 - float(soft_dice_loss(ema.ema(x), y, v).item()))
+        val_dice = float(np.mean(val_scores)) if val_scores else 0.0
+        if val_dice > best_val:
+            best_val = val_dice
+            torch.save(
+                {"model": ema.ema.state_dict(), "epoch": ep, "val_soft_dice": val_dice, "base": 16, "up_mode": "nearest"},
+                out_dir / "best_deploy.pt",
+            )
+        if ep % 10 == 0 or ep == args.epochs:
+            print(f"Epoch {ep:03d}/{args.epochs} | lr={lr:.5f} | w_prob={wp:.3f} | val_soft_dice={val_dice:.4f} (best={best_val:.4f})")
+
+    torch.save(
+        {"model": ema.ema.state_dict(), "epoch": args.epochs, "val_soft_dice": val_dice, "base": 16, "up_mode": "nearest"},
+        out_dir / "final_deploy.pt",
+    )
+    print(f"Training complete. Checkpoints saved to {out_dir}")
 
 
 if __name__ == "__main__":

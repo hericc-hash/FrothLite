@@ -29,8 +29,9 @@ wandb/
 *.zip
 *.pt
 *.pth
-!weights/G3-S4[234]/best_ema.pt
-!weights/G3-S4[234]/final_ema.pt
+!weights/HHLB-HW-C16-S4[234]/best_deploy.pt
+!weights/HHLB-HW-C16-S4[234]/final_deploy.pt
+!weights/rk3568/HHLB_HW_C16_S42_best_int8.rknn
 
 # Only the documented split and three verification pairs belong here.
 datasets/

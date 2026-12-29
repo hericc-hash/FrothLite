@@ -1,4 +1,6 @@
-"""Lightweight boundary segmentation for flotation froth."""
-from .model import FrothLite
+"""FrothLite v2 (HHLB-HW-C16): Hardware-software co-designed froth boundary segmentation."""
 
-__all__ = ["FrothLite"]
+from .model import FrothLite, HHLB_HW, HybridBlock
+
+__version__ = "2.0.0"
+__all__ = ["FrothLite", "HHLB_HW", "HybridBlock", "__version__"]

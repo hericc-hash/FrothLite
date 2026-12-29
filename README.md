@@ -1,132 +1,128 @@
-# FrothLite
+# FrothLite v2 (`HHLB-HW-C16`)
 
-**Structure-Aware and Illumination-Robust Ultra-Lightweight Boundary Segmentation for Industrial Froth Flotation Monitoring**
+**A Hardware-Software Co-Designed Lightweight Boundary Segmentation Network for Industrial Flotation Froth Under Uneven Illumination**
 
-He Zhao, Yu Xia, Shiwen Xie and Yongfang Xie · Central South University
+Shiwen Xie, Yongfang Xie, He Zhao, and Yu Xia · School of Automation, Central South University
 
-FrothLite predicts the thin boundaries between bubbles in an RGB flotation image. Its HHLB encoder–decoder produces full-resolution features. A shared relation head compares pairs of pixels in four directions and adds a bounded correction to the base boundary logit. The deployed model has **241,684 parameters** and uses **1.660 GMACs** per 384 × 384 input, counting convolution and linear operations.
+FrothLite v2 (`HHLB-HW-C16`) segments closed bubble boundaries in industrial flotation froth images and computes online 4-connected flotation soft-sensing indicators ($N$, $d_{32}$, $D_{50}$, BSD $W_1$) in real time on embedded hardware. Guided by official Rockchip RK3568 per-layer profiling (`RKNN_QUERY_PERF_DETAIL`), replacing four bilinear `Resize` operators (which consumed 56.6% of NPU time) with hardware-native `Nearest` upsampling halves NPU latency and frees budget to widen shallow full-rank layers to $C_0 = 16$. Paired with a training-only **2-px boundary-band unidirectional photometric consistency** loss under dual-view GIPT training (0 inference overhead), the deployed pure-convolutional model has **758,529 parameters (1.09 MB INT8)** and runs on a Rockchip RK3568 NPU at **54.13 ms (18.47 FPS) pure NPU** and **85.75 ms (11.66 FPS) end-to-end** including ARM preprocessing and 4-CC soft sensing.
 
-[Quick start](#quick-start) · [Example predictions](#example-predictions) · [Weights](#weights) · [Architecture](#architecture) · [Evaluation](#evaluation) · [Training](#training) · [Data availability](#data-availability)
+[Quick start](#quick-start) · [Example predictions](#example-predictions) · [Weights & RKNN](#weights--rknn) · [Key results](#key-results) · [Evaluation](#evaluation) · [Training](#training) · [RK3568 deployment](#rk3568-deployment)
+
+---
 
 ## Quick start
 
-Use Python 3.10 or later. Run commands from the repository root so relative paths resolve to the included weights and examples. Create a virtual environment before installing the dependencies.
+Use Python 3.10 or later. Run commands from the repository root so relative paths resolve to the bundled weights and examples:
 
-~~~bash
+```bash
 python -m venv .venv
-~~~
-
-Activate it with `.venv\Scripts\Activate.ps1` in Windows PowerShell or `source .venv/bin/activate` on Linux and macOS. Then run
-
-~~~bash
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Linux / macOS:      source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m frothlite.verify
-~~~
+```
 
-The check verifies the SHA-256 hashes and model keys for all six checkpoints, checks all three input–label pairs, then runs **seed 42, best EMA, epoch 79** on CPU. It compares each thresholded prediction with the bundled PNG and saves the new outputs in `outputs/verification/`. It allows up to 0.1% pixel disagreement per frame for numerical differences between CPU backends.
+`frothlite.verify` checks the byte size and SHA-256 hash of all six PyTorch checkpoints and the RK3568 INT8 `.rknn` artifact in `weights/index.csv`, verifies the exact **758,529** parameter count, runs CPU inference on all three bundled examples using **Seed 42 Best EMA (epoch 43)**, and confirms agreement with the reference predictions.
 
-### Predict a single image or a directory
+### Predict a single image or directory (with 4-CC soft-sensing readout)
 
-~~~bash
+```bash
 python -m frothlite.infer examples/dev/images/20200909100838_0000.jpg
-python -m frothlite.infer examples/dev/images --weights weights/G3-S43/best_ema.pt --output outputs/s43
-~~~
+python -m frothlite.infer examples/dev/images --weights weights/HHLB-HW-C16-S43/best_deploy.pt --output outputs/s43
+```
 
-For CUDA mixed precision, install a CUDA-enabled PyTorch build and append `--device cuda --amp`. The default is CPU FP32. No external model download is needed.
+Append `--device cuda --amp` for CUDA FP16 inference.
 
 | Output | Meaning |
 | --- | --- |
-| `*.probability.npy` | Float32 boundary probabilities in [0, 1] on a 384 × 384 grid |
-| `*.boundary.png` | Predicted boundaries in black where the probability is at least 0.5, with white background |
+| `*.probability.npy` | Float32 boundary probabilities in `[0, 1]` on a `384 × 384` grid |
+| `*.boundary.png` | Predicted boundaries in black (`p >= 0.5`) on white background |
+| stdout | Online 4-connected flotation soft-sensing readout (`N_pred`, `d32`, `D50`) |
 
-RGB inputs are resized with bilinear interpolation and divided by 255. Reference masks are resized with nearest-neighbor interpolation. Grayscale values at or below 127 mark boundaries. The binary output does not guarantee closed contours.
+---
 
 ## Example predictions
 
-These three original 512 × 512 frames come from two videos in the 12-frame zinc development split. The table shows the CPU predictions at 384 × 384. Click a thumbnail to inspect the corresponding file.
+Three original `512 × 512` frames from the Zinc56 development split evaluated on CPU (`weights/HHLB-HW-C16-S42/best_deploy.pt`, epoch 43):
 
-| Original image | Reference boundary | Predicted boundary | Frame ID | Dice | BF1@2 |
-| :---: | :---: | :---: | --- | ---: | ---: |
-| [<img src="examples/dev/images/20200909100838_0000.jpg" width="165" alt="Froth 20200909100838_0000">](examples/dev/images/20200909100838_0000.jpg) | [<img src="examples/dev/masks/20200909100838_0000.jpg" width="165" alt="Reference 20200909100838_0000">](examples/dev/masks/20200909100838_0000.jpg) | [<img src="examples/dev/predictions/20200909100838_0000.boundary.png" width="165" alt="Prediction 20200909100838_0000">](examples/dev/predictions/20200909100838_0000.boundary.png) | `20200909100838_0000` | 0.610089 | 0.920394 |
-| [<img src="examples/dev/images/20200909100838_0400.jpg" width="165" alt="Froth 20200909100838_0400">](examples/dev/images/20200909100838_0400.jpg) | [<img src="examples/dev/masks/20200909100838_0400.jpg" width="165" alt="Reference 20200909100838_0400">](examples/dev/masks/20200909100838_0400.jpg) | [<img src="examples/dev/predictions/20200909100838_0400.boundary.png" width="165" alt="Prediction 20200909100838_0400">](examples/dev/predictions/20200909100838_0400.boundary.png) | `20200909100838_0400` | 0.599425 | 0.929742 |
-| [<img src="examples/dev/images/20200909102848_2160.jpg" width="165" alt="Froth 20200909102848_2160">](examples/dev/images/20200909102848_2160.jpg) | [<img src="examples/dev/masks/20200909102848_2160.jpg" width="165" alt="Reference 20200909102848_2160">](examples/dev/masks/20200909102848_2160.jpg) | [<img src="examples/dev/predictions/20200909102848_2160.boundary.png" width="165" alt="Prediction 20200909102848_2160">](examples/dev/predictions/20200909102848_2160.boundary.png) | `20200909102848_2160` | 0.616767 | 0.939872 |
-| | | | **Mean** | **0.608760** | **0.930003** |
+| Original image | Reference boundary | Predicted boundary | Frame ID | Dice@384 | BF1@2 | $N_{\text{pred}}$ / $d_{32}$ |
+| :---: | :---: | :---: | --- | ---: | ---: | ---: |
+| [<img src="examples/dev/images/20200909100838_0000.jpg" width="155">](examples/dev/images/20200909100838_0000.jpg) | [<img src="examples/dev/masks/20200909100838_0000.jpg" width="155">](examples/dev/masks/20200909100838_0000.jpg) | [<img src="examples/dev/predictions/20200909100838_0000.boundary.png" width="155">](examples/dev/predictions/20200909100838_0000.boundary.png) | `20200909100838_0000` | 0.6058 | 0.9109 | 54 / 57.5 px |
+| [<img src="examples/dev/images/20200909100838_0400.jpg" width="155">](examples/dev/images/20200909100838_0400.jpg) | [<img src="examples/dev/masks/20200909100838_0400.jpg" width="155">](examples/dev/masks/20200909100838_0400.jpg) | [<img src="examples/dev/predictions/20200909100838_0400.boundary.png" width="155">](examples/dev/predictions/20200909100838_0400.boundary.png) | `20200909100838_0400` | 0.5957 | 0.9260 | 46 / 75.3 px |
+| [<img src="examples/dev/images/20200909102848_2160.jpg" width="155">](examples/dev/images/20200909102848_2160.jpg) | [<img src="examples/dev/masks/20200909102848_2160.jpg" width="155">](examples/dev/masks/20200909102848_2160.jpg) | [<img src="examples/dev/predictions/20200909102848_2160.boundary.png" width="155">](examples/dev/predictions/20200909102848_2160.boundary.png) | `20200909102848_2160` | 0.6310 | 0.9543 | 114 / 43.6 px |
+| | | | **Mean** | **0.6108** | **0.9304** | — |
 
-The mean is a local installation check on three examples. The paper evaluates larger splits with CUDA FP16 autocast. The sample mean should not be reported as a benchmark result. BF1@2 matches boundary pixels within a Euclidean distance of two pixels on the evaluation grid.
+---
 
-## Weights
+## Weights & RKNN
 
-The [checkpoint index](weights/index.csv) lists the byte counts and SHA-256 hashes of the six original G3 checkpoints. Each file contains the EMA model state, epoch and training configuration. The best checkpoint also stores the mean validation soft Dice used for model selection. The final checkpoint comes from epoch 120.
+All checkpoints and the compiled RK3568 INT8 model are indexed with exact byte counts and SHA-256 digests in [`weights/index.csv`](weights/index.csv):
 
-| Seed | Best EMA | Validation soft Dice | Final EMA |
-| ---: | --- | ---: | --- |
-| 42 | [Epoch 79](weights/G3-S42/best_ema.pt) | 0.606522 | [Epoch 120](weights/G3-S42/final_ema.pt) |
-| 43 | [Epoch 62](weights/G3-S43/best_ema.pt) | 0.602190 | [Epoch 120](weights/G3-S43/final_ema.pt) |
-| 44 | [Epoch 70](weights/G3-S44/best_ema.pt) | 0.604266 | [Epoch 120](weights/G3-S44/final_ema.pt) |
+| Artifact | Seed | Epoch | Size | Notes |
+| --- | ---: | ---: | ---: | --- |
+| [`weights/HHLB-HW-C16-S42/best_deploy.pt`](weights/HHLB-HW-C16-S42/best_deploy.pt) | 42 | 43 | 2.97 MB | Default PyTorch checkpoint (Best EMA) |
+| [`weights/HHLB-HW-C16-S42/final_deploy.pt`](weights/HHLB-HW-C16-S42/final_deploy.pt) | 42 | 120 | 2.97 MB | Epoch 120 Final EMA |
+| [`weights/HHLB-HW-C16-S43/best_deploy.pt`](weights/HHLB-HW-C16-S43/best_deploy.pt) | 43 | 41 | 2.97 MB | Seed 43 Best EMA |
+| [`weights/HHLB-HW-C16-S43/final_deploy.pt`](weights/HHLB-HW-C16-S43/final_deploy.pt) | 43 | 120 | 2.97 MB | Seed 43 Final EMA |
+| [`weights/HHLB-HW-C16-S44/best_deploy.pt`](weights/HHLB-HW-C16-S44/best_deploy.pt) | 44 | 54 | 2.97 MB | Seed 44 Best EMA |
+| [`weights/HHLB-HW-C16-S44/final_deploy.pt`](weights/HHLB-HW-C16-S44/final_deploy.pt) | 44 | 120 | 2.97 MB | Seed 44 Final EMA |
+| [`weights/rk3568/HHLB_HW_C16_S42_best_int8.rknn`](weights/rk3568/HHLB_HW_C16_S42_best_int8.rknn) | 42 | 43 | 1.09 MB | RK3568 INT8 (56-frame calib., 0 CPU fallback) |
 
-The default checkpoint matches the sample used in the architecture figure. These checkpoints support inference and evaluation. They contain no optimizer state.
+---
 
-## Architecture
+## Key results
 
-[![FrothLite backbone, four-direction relation head, building blocks and training supervision](docs/architecture.png)](docs/architecture.png)
+All models below are trained from scratch under the exact same dual-view GIPT protocol across 3 seeds (42/43/44, Best EMA):
 
-- [HHLB and relation head](frothlite/model.py) use full convolutions at high resolution and grouped convolutions in the deeper blocks. The relation branch adds 168 parameters. Its four anchor offsets are 4 pixels along the horizontal, vertical and two diagonal directions.
-- [Ridge-TA](frothlite/ridge.py) assigns SEP, SAME or NEUTRAL training labels using the reference mask, local wall deletion and a guard against joining a third region.
-- [GIPT](frothlite/photometric.py) applies one of three photometric transforms with probability 0.5 per training image. Inference needs only RGB input.
+| Model (Fair GIPT) | Params | Clean Dice384 | 0.4× Dark Dice384 | Dark WBR@1 | Dark RE_N ↓ (Drift Δ) | Static Foam (Zero-Shot) | RK3568 Pure NPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **FrothLite v2 (`HHLB-HW-C16`)** | **0.759M** | **61.01%** | **60.83%** | **76.61%** | **28.10% (+0.11 pp)** | **33.09% (#1)** | **54.13 ms (18.5 FPS)** |
+| FrothLite v2-B3 (`C9 Bilinear`) | 0.242M | 60.48% | 60.19% | 72.80% | 38.36% (+4.78 pp) | 32.58% (#2) | 106.35 ms (9.4 FPS) |
+| IsoWidth U-Net | 0.623M | 60.56% | 56.90% | 57.92% | 53.63% (+22.79 pp) | 30.35% (#6) | 106.0 ms (9.4 FPS) |
+| MK-UNet (GIPT) | 0.294M | 61.33% | 57.06% | 51.79% | 71.79% (+22.30 pp) | 30.96% (#4) | 1,148.7 ms (0.87 FPS) |
+| U-Net (GIPT) | 7.853M | 61.62% | 60.00% | 65.51% | 45.19% (+17.71 pp) | 31.56% (#3) | 252.2 ms (3.96 FPS) |
+| UNet++ (GIPT) | 9.163M | 61.48% | 59.86% | 66.77% | 43.18% (+19.18 pp) | 30.94% (#5) | 711.7 ms (1.41 FPS) |
 
-~~~python
-from frothlite.infer import load_model, predict
+- **OreDataset (`test106`, 3 seeds):** `79.92 ± 0.08%` Dice@384, `95.67 ± 0.02%` BF1@2, `0.135` VI-Merge.
+- **RK3568 1,000-frame E2E soft sensing:** `85.75 ms/frame` (**11.66 FPS** = 14.98 ms ARM resize + 55.78 ms NPU INT8 + 14.99 ms CPU 4-CC), `33.1–35.6 °C`, `+0.10 MB` RSS delta, `99.70%` clean / `99.45%` dark INT8 binary agreement.
 
-model = load_model("weights/G3-S42/best_ema.pt")
-probability = predict(model, "examples/dev/images/20200909100838_0000.jpg")
-print(probability.shape)  # (384, 384)
-~~~
-
-For tensor inputs, `model(x)` returns fused logits with shape `[B, 1, H, W]`. Use `model.diagnostic(x)` to inspect `base`, `delta`, `final` and `relation_logits`. The latter has shape `[B, 4, 3, H, W]`. Apply softmax along dimension 2 to obtain class probabilities. The valid-direction mask excludes out-of-image anchors.
+---
 
 ## Evaluation
 
-~~~bash
+```bash
 python -m frothlite.evaluate
 python -m frothlite.evaluate --optical --output outputs/optical
 python -m unittest discover -s tests -v
-~~~
+```
 
-The [evaluation script](frothlite/evaluate.py) reads only rows marked `dev`. It writes per-frame scores at 384 and 256 pixels, topology diagnostics, recall stratified by boundary strength and a breakdown of the relation correction. The 256-pixel evaluation downsamples the probability map before thresholding. The optional optical test adds seven conditions, including the clean view, for ten evaluations per image. Choose an empty output directory for each run.
+To evaluate the full 12-frame Zinc56 development split with authorized dataset files:
 
-To evaluate the original 12 development frames with separately supplied data, use the following command with the dataset root replacing `/path/to/zinc`.
+```bash
+python -m frothlite.evaluate --manifest data/zinc_split.csv --root /path/to/zinc --optical --device cuda --amp --output outputs/dev12
+```
 
-~~~bash
-python -m frothlite.evaluate --manifest data/zinc_split.csv --root /path/to/zinc --device cuda --amp --output outputs/dev12
-~~~
+---
 
 ## Training
 
-The [split manifest](data/zinc_split.csv) lists **56 training**, **4 validation** and **12 development** frames. Videos are disjoint across splits. The historical split called `test` is named `dev` here to distinguish development evaluation from blind testing. The bundled three examples cannot be used by the training command.
+```bash
+python -m frothlite.train --manifest data/zinc_split.csv --root /path/to/zinc --seed 42 --device cuda
+```
 
-Place authorized original frames in `images/` and the matching dark-boundary labels in `masks/` under the data root. Keep the original filenames. Then run
+Default hyperparameters match the frozen FrothLite v2 protocol: `HHLB_HW(base=16, up_mode='nearest')`, 120 epochs × 6 sweeps/epoch, dual-view GIPT (`prob=1.0`), 2-px boundary-band unidirectional stop-gradient consistency (`w_prob=1.9581923190`, 20-epoch linear warmup), AdamW (`lr=2e-3 → 2e-5`, `wd=3e-4`), and ModelEMA.
 
-~~~bash
-python -m frothlite.train --root /path/to/zinc --seed 42 --device cuda
-~~~
+---
 
-Repeat with seeds 43 and 44 for the other runs. The default output directory is `outputs/G3-S42/` for seed 42 and contains `history.csv`, `best_ema.pt` and `final_ema.pt`. To check a shorter run, add `--epochs 1` and choose a separate `--output` directory.
+## RK3568 deployment
 
-| Setting | G3 protocol |
-| --- | --- |
-| Sampling | Six sweeps per epoch, video-interleaved batches of eight, 42 steps per epoch on the original split |
-| Geometry | D4 transform before resizing, optional rotation up to 15° and a validity mask |
-| Objective | Masked soft Dice loss + 0.2 × class-balanced relation cross-entropy |
-| Optimizer | AdamW with weight decay 0.0003 on multidimensional weights |
-| Schedule | 120 epochs, five-epoch warm-up to 0.002, then cosine decay to 0.00002 |
-| Model selection | Highest mean per-frame validation soft Dice on EMA weights |
+```bash
+# 1. Export static 384x384 ONNX
+python deploy/export_onnx.py --weights weights/HHLB-HW-C16-S42/best_deploy.pt --output outputs/HHLB_HW_C16.onnx
 
-For custom data, pass `--manifest your_split.csv` with columns `source_frame_id,video_group,split,image,mask`. Use one row per original frame, unique IDs, disjoint video groups and paths relative to `--root`. Use `train` and `val` for training and model selection. Optional `dev` rows are reserved for evaluation. The extra `rng_bytes` and `rng_crc32` columns in the supplied training split reproduce the historical sampling seeds without storing server paths. Omit these columns for new data.
+# 2. Quantize to RK3568 INT8 (requires rknn-toolkit2 on x86_64 Linux)
+python deploy/build_rknn_int8.py --onnx outputs/HHLB_HW_C16.onnx --calib-list /path/to/calib56.txt
 
-This package reorganizes the frozen G3 implementation for standalone use. It computes Ridge-TA targets on demand and does not require a cache from another experiment. Hardware and library versions may affect training numerics. The CPU verification environment used Python 3.12, PyTorch 2.14, NumPy 2.5, SciPy 1.18 and Pillow 12.3.
-
-## Data availability
-
-The full industrial zinc flotation dataset is available from the corresponding author, Shiwen Xie, upon reasonable academic request. This package includes only three development images with matching reference masks and predictions for verification. The [sample manifest](examples/dev/manifest.csv) records their source IDs and hashes. The full data, blind-test material and third-party comparison models are excluded.
-
-Please obtain authorization from the rights holders before redistributing the code, checkpoints or industrial imagery. No open-source or dataset license is granted by this repository.
+# 3. Run on-board RK3568 E2E INT8 + 4-CC soft sensing (requires rknn-toolkit-lite2 on RK3568)
+python deploy/rk3568_e2e_softsensing.py --rknn weights/rk3568/HHLB_HW_C16_S42_best_int8.rknn --image examples/dev/images/20200909100838_0000.jpg
+```
